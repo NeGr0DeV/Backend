@@ -1,0 +1,3 @@
+# В контекст docker build нужен только target/payments.jar
+*
+!target/payments.jar
