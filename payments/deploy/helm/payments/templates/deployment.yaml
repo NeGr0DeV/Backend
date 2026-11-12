@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "payments.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  # При включённом HPA число реплик не задаём: им управляет HPA,
+  # иначе каждый деплой сбрасывал бы его выбор
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "payments.selectorLabels" . | nindent 6 }}
+  # Выкладка без простоя: сначала поднимаем новый под (maxSurge: 1),
+  # ждём его готовности (readiness), только потом гасим старый (maxUnavailable: 0).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "payments.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Изменился ConfigMap или Secret — меняется хэш — поды перезапускаются с новыми значениями
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- if .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.service.port }}"
+        prometheus.io/path: "/actuator/prometheus"
+        {{- end }}
+    spec:
+      {{- if .Values.imagePullSecret.registry }}
+      imagePullSecrets:
+        - name: {{ .Release.Name }}-registry
+      {{- end }}
+      # Сколько Kubernetes ждёт после SIGTERM, прежде чем убить под.
+      # Должно быть больше preStop + времени graceful shutdown приложения (10 + 25 с).
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      containers:
+        - name: payments
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: {{ .Release.Name }}-config
+            - secretRef:
+                name: {{ .Release.Name }}-secrets
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          # startupProbe даёт приложению время стартовать (миграции, прогрев),
+          # пока она не прошла, liveness не убивает под.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          # Жив ли процесс. Не завязан на БД: перезапуск пода не починит упавшую БД.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # Готов ли принимать трафик (есть ли БД). Не готов — Service не шлёт на под запросы.
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          lifecycle:
+            # Пауза перед остановкой: Kubernetes убирает под из Service не мгновенно.
+            # 10 секунд под ещё принимает запросы, пока балансировщики узнают о его уходе.
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 10"]

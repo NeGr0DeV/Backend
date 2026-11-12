@@ -1,0 +1,29 @@
+{{- if .Values.autoscaling.enabled }}
+# Автомасштабирование: когда средняя загрузка CPU подов выше порога, добавляются поды.
+# Работает, потому что сервис не хранит состояния в памяти: любой под обрабатывает
+# любой запрос и любой перевод (переводы распределяются через БД).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "payments.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ .Release.Name }}
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+  behavior:
+    # Убираем поды осторожно, чтобы не «дёргаться» при колебаниях нагрузки
+    scaleDown:
+      stabilizationWindowSeconds: 300
+{{- end }}

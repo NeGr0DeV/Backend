@@ -1,0 +1,71 @@
+# Локальное окружение для разработки и ручной приёмки.
+#
+#   mvn -B package -DskipTests
+#   docker compose up --build
+#
+# Поднимается: PostgreSQL, RabbitMQ (UI: http://localhost:15672, guest/guest),
+# Jaeger (UI: http://localhost:16686), заглушки accounts и antifraud на WireMock
+# и сам payments на http://localhost:8080 (Swagger UI: /swagger-ui.html).
+# Поведение заглушек (задержки, ошибки, обрывы) описано в stubs/README.md.
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+
+  accounts-stub:
+    image: wiremock/wiremock:3.9.1
+    command: ["--global-response-templating", "--verbose"]
+    volumes:
+      - ./stubs/accounts:/home/wiremock
+    ports:
+      - "8081:8080"
+
+  antifraud-stub:
+    image: wiremock/wiremock:3.9.1
+    command: ["--global-response-templating", "--verbose"]
+    volumes:
+      - ./stubs/antifraud:/home/wiremock
+    ports:
+      - "8082:8080"
+
+  payments:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/payments
+      DB_USER: payments
+      DB_PASSWORD: payments
+      RABBIT_HOST: rabbitmq
+      ACCOUNTS_URL: http://accounts-stub:8080
+      ANTIFRAUD_URL: http://antifraud-stub:8080
+      OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
+    ports:
+      - "8080:8080"

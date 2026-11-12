@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    {{- include "payments.labels" . | nindent 4 }}
+data:
+  DB_URL: {{ .Values.config.dbUrl | quote }}
+  DB_POOL_SIZE: {{ .Values.config.dbPoolSize | quote }}
+  RABBIT_HOST: {{ .Values.config.rabbitHost | quote }}
+  RABBIT_PORT: {{ .Values.config.rabbitPort | quote }}
+  RABBIT_VHOST: {{ .Values.config.rabbitVhost | quote }}
+  ACCOUNTS_URL: {{ .Values.config.accountsUrl | quote }}
+  ANTIFRAUD_URL: {{ .Values.config.antifraudUrl | quote }}
+  OTLP_TRACING_ENDPOINT: {{ .Values.config.otlpTracingEndpoint | quote }}
+  TRACING_SAMPLING: {{ .Values.config.tracingSampling | quote }}
+  TRANSFER_DEADLINE: {{ .Values.config.transferDeadline | quote }}
+  ANTIFRAUD_FALLBACK_LIMIT: {{ .Values.config.antifraudFallbackLimit | quote }}
+  ANTIFRAUD_READ_TIMEOUT: {{ .Values.config.antifraudReadTimeout | quote }}
+  ACCOUNTS_READ_TIMEOUT: {{ .Values.config.accountsReadTimeout | quote }}
+  WORKER_THREADS: {{ .Values.config.workerThreads | quote }}
