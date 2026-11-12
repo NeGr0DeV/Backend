@@ -1,0 +1,173 @@
+# Конфигурация сервиса payments.
+# Запись ${ИМЯ:значение} означает: взять переменную окружения ИМЯ,
+# а если её нет — значение по умолчанию. В кластере переменные задаёт helm-чарт,
+# секреты (пароли) приходят из Kubernetes Secret, в репозитории их нет.
+
+spring:
+  application:
+    name: payments
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payments}
+    username: ${DB_USER:payments}
+    password: ${DB_PASSWORD:payments}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      # Сколько ждать свободного соединения из пула. Если БД лежит,
+      # запрос быстро получит ошибку, а не повиснет. Когда БД поднимется,
+      # Hikari сам откроет новые соединения: переподключение «из коробки».
+      connection-timeout: 3000
+      validation-timeout: 1000
+      # Время жизни соединения: меньше таймаутов балансировщиков и PgBouncer
+      max-lifetime: 600000
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  rabbitmq:
+    host: ${RABBIT_HOST:localhost}
+    port: ${RABBIT_PORT:5672}
+    username: ${RABBIT_USER:guest}
+    password: ${RABBIT_PASSWORD:guest}
+    virtual-host: ${RABBIT_VHOST:/}
+    connection-timeout: 3s
+    # Подтверждения публикации (publisher confirms), см. RabbitEventPublisher
+    publisher-confirm-type: simple
+    template:
+      # Трейсинг публикаций в RabbitMQ
+      observation-enabled: true
+    # CachingConnectionFactory переподключается к брокеру сам; отдельных настроек не нужно.
+
+  jackson:
+    # Поля со значением null в ответы не попадают (например reason у успешного перевода)
+    default-property-inclusion: non_null
+
+  task:
+    scheduling:
+      # Пул для @Scheduled: опрос переводов, outbox, метрики, очистка.
+      # С одним потоком медленный outbox задерживал бы опрос переводов.
+      pool:
+        size: 4
+      shutdown:
+        await-termination: true
+        await-termination-period: 20s
+
+  lifecycle:
+    # Сколько ждать завершения работы при остановке пода
+    timeout-per-shutdown-phase: 25s
+
+server:
+  port: ${SERVER_PORT:8080}
+  # Мягкая остановка: по SIGTERM перестаём принимать новые запросы
+  # и даём текущим завершиться. Нужно для выкладки без простоя.
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        # Готов принимать трафик, только если есть БД: без неё мы ничего не умеем.
+        # RabbitMQ сюда намеренно НЕ включён: при лежащем брокере переводы продолжают
+        # работать, события копятся в outbox. Если бы readiness зависел от брокера,
+        # его падение сняло бы с балансировки все поды.
+        readiness:
+          include: readinessState,db
+  metrics:
+    tags:
+      application: payments
+    distribution:
+      # Гистограммы времени ответа: из них Grafana считает p95/p99
+      percentiles-histogram:
+        http.server.requests: true
+        http.client.requests: true
+  tracing:
+    # Доля запросов, которые попадают в трейсинг. 1.0 — все (ок для учебного стенда).
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}
+  otlp:
+    tracing:
+      # OTLP/HTTP-приёмник Jaeger (порт 4318). Адрес UI Jaeger (30686) сюда не подходит.
+      endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}
+
+springdoc:
+  swagger-ui:
+    # Swagger UI показывает рукописную спецификацию, а не сгенерированную из кода
+    url: /openapi.yaml
+    path: /swagger-ui.html
+
+# Resilience4j: circuit breaker для каждого соседнего сервиса.
+# Окно из последних 20 вызовов; если из них не меньше 10 и половина неудачные,
+# breaker размыкается на 5 секунд. Потом пропускает 3 пробных вызова.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        # Неудачей считается только «сервис не ответил». Бизнес-отказ
+        # (нет денег) — нормальный ответ, breaker его не учитывает.
+        record-exceptions:
+          - ru.kubsu.payments.application.port.ExternalServiceUnavailableException
+    instances:
+      accounts:
+        base-config: default
+      antifraud:
+        base-config: default
+
+payments:
+  # Имя экземпляра. В Kubernetes HOSTNAME = имя пода.
+  instance-id: ${HOSTNAME:local}
+  # Предельное время обработки перевода (до списания). Должно быть меньше TTL резерва в accounts.
+  transfer-deadline: ${TRANSFER_DEADLINE:30s}
+  worker:
+    poll-interval-ms: ${WORKER_POLL_INTERVAL_MS:500}
+    batch-size: ${WORKER_BATCH_SIZE:20}
+    threads: ${WORKER_THREADS:16}
+    # Аренда перевода. Больше суммы таймаутов одного шага (2 вызова по ~2 с).
+    lease: ${WORKER_LEASE:30s}
+    max-steps-per-run: 10
+  retry:
+    base-delay: ${RETRY_BASE_DELAY:200ms}
+    max-delay: ${RETRY_MAX_DELAY:30s}
+  accounts:
+    base-url: ${ACCOUNTS_URL:http://localhost:8081}
+    connect-timeout: ${ACCOUNTS_CONNECT_TIMEOUT:500ms}
+    read-timeout: ${ACCOUNTS_READ_TIMEOUT:2s}
+  antifraud:
+    base-url: ${ANTIFRAUD_URL:http://localhost:8082}
+    connect-timeout: ${ANTIFRAUD_CONNECT_TIMEOUT:200ms}
+    # Время ответа антифрода из его SLA с небольшим запасом
+    read-timeout: ${ANTIFRAUD_READ_TIMEOUT:300ms}
+    # 10 000 рублей в копейках: до этой суммы переводим без антифрода, если он лежит
+    fallback-limit: ${ANTIFRAUD_FALLBACK_LIMIT:1000000}
+  outbox:
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:500}
+    batch-size: 100
+    exchange: ${OUTBOX_EXCHANGE:payments.events}
+    publish-timeout: 5s
+    retention: 7d
+
+---
+# Профиль для локальной разработки: обычные текстовые логи вместо JSON
+spring:
+  config:
+    activate:
+      on-profile: local
+management:
+  tracing:
+    sampling:
+      probability: 0.0
