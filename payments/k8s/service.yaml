@@ -1,13 +1,15 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: payments-svc
+  name: payments-nodeport
   namespace: payments
 spec:
-  type: ClusterIP
+  type: NodePort
   selector:
     app: payments
   ports:
-    - name: http
-      port: 3000
-      targetPort: 80
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+      nodePort: 31960
+
