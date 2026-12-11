@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Настройка логов.
+
+    В кластере (любой профиль, кроме local) логи пишутся в stdout в JSON: одна строка — один объект.
+    Сборщик логов кластера (Filebeat/Fluent Bit) читает stdout контейнеров и отправляет в
+    Elasticsearch, откуда их показывает Kibana. JSON нужен, чтобы в Kibana были отдельные поля
+    (level, logger, trace_id, transfer_id) и по ним можно было фильтровать.
+
+    Spring Boot сам кладёт в MDC traceId и spanId текущего трейса. Здесь мы переименовываем их
+    в trace_id и span_id, как требует задание.
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <springProfile name="local">
+        <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+    <springProfile name="!local">
+        <appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <customFields>{"service":"payments"}</customFields>
+                <mdcKeyFieldName>traceId=trace_id</mdcKeyFieldName>
+                <mdcKeyFieldName>spanId=span_id</mdcKeyFieldName>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="JSON"/>
+        </root>
+    </springProfile>
+</configuration>

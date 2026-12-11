@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: Payments API
+  version: 1.0.0
+  description: |
+    Переводы денег между счетами.
+
+    Перевод выполняется асинхронно: POST принимает запрос и сразу отвечает 202,
+    итог узнаётся через GET /api/v1/transfers/{id}.
+
+    Все суммы — в копейках (целое число). Все идентификаторы — UUID.
+    Пользователь определяется по заголовку `user_id`, который ставит gateway.
+    В каждом ответе есть заголовок `trace_id` — по нему ищутся логи и трейс.
+
+servers:
+  - url: /
+
+paths:
+  /api/v1/transfers:
+    post:
+      summary: Создать перевод
+      description: |
+        Идемпотентно: повтор с тем же `Idempotency-Key` и тем же телом вернёт
+        тот же перевод и не создаст новый. Тот же ключ с другим телом — 422.
+      operationId: createTransfer
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Уникальный ключ запроса, генерирует клиент (UUID).
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTransferRequest'
+            example:
+              fromAccountId: 3f1c2d5e-1111-4a6b-9c1d-000000000001
+              toAccountId: 3f1c2d5e-2222-4a6b-9c1d-000000000002
+              amount: 150000
+      responses:
+        '202':
+          description: Перевод принят в обработку (или возвращён ранее созданный)
+          headers:
+            Location:
+              description: Ссылка на статус перевода
+              schema:
+                type: string
+            trace_id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          description: |
+            Нарушено бизнес-правило: SELF_TRANSFER (перевод на тот же счёт),
+            INVALID_AMOUNT, IDEMPOTENCY_KEY_REUSED (ключ использован для другого перевода).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/transfers/{id}:
+    get:
+      summary: Статус перевода
+      operationId: getTransfer
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Перевод
+          headers:
+            trace_id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Перевод не найден или принадлежит другому пользователю (TRANSFER_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  parameters:
+    UserId:
+      name: user_id
+      in: header
+      required: true
+      description: Идентификатор пользователя, проставляет gateway после проверки токена.
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    TraceId:
+      description: Идентификатор трейса (Jaeger) и поле trace_id в логах (Kibana)
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: |
+        Некорректный запрос: VALIDATION_ERROR, MISSING_HEADER, INVALID_PARAMETER, MALFORMED_BODY.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Внутренняя ошибка (INTERNAL_ERROR). Детали — в логах по trace_id.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    CreateTransferRequest:
+      type: object
+      required: [fromAccountId, toAccountId, amount]
+      properties:
+        fromAccountId:
+          type: string
+          format: uuid
+          description: Счёт отправителя (должен принадлежать пользователю)
+        toAccountId:
+          type: string
+          format: uuid
+          description: Счёт получателя
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Сумма в копейках
+
+    Transfer:
+      type: object
+      required: [id, status, fromAccountId, toAccountId, amount, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [PROCESSING, COMPLETED, REJECTED, REFUNDED]
+          description: |
+            PROCESSING — выполняется; COMPLETED — деньги зачислены получателю;
+            REJECTED — отклонён, деньги не списаны; REFUNDED — списание было,
+            зачислить не удалось, деньги возвращены отправителю.
+        reason:
+          type: string
+          nullable: true
+          description: Причина для REJECTED/REFUNDED
+          enum:
+            - SENDER_ACCOUNT_NOT_FOUND
+            - SENDER_ACCOUNT_UNAVAILABLE
+            - RECEIVER_ACCOUNT_NOT_FOUND
+            - RECEIVER_ACCOUNT_UNAVAILABLE
+            - INSUFFICIENT_FUNDS
+            - FRAUD_DENIED
+            - ANTIFRAUD_UNAVAILABLE
+            - DEADLINE_EXCEEDED
+            - RESERVE_EXPIRED
+            - CREDIT_FAILED
+            - ACCOUNTS_REJECTED
+        fromAccountId:
+          type: string
+          format: uuid
+        toAccountId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Машиночитаемый код ошибки
+        message:
+          type: string
+          description: Описание для человека

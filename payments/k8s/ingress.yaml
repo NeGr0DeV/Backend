@@ -3,18 +3,16 @@ kind: Ingress
 metadata:
   name: payments-ingress
   namespace: payments
-  annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
 spec:
   ingressClassName: nginx
   rules:
-    - host: payments.example.com
-      http:
+     - http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: payments-svc
+                name: payments-nodeport
                 port:
-                  number: 3000
+                  number: 80
+

@@ -1,0 +1,72 @@
+# Значения по умолчанию для чарта payments.
+# Всё, что зависит от окружения (адреса, пароли, тег образа), передаётся из CI через --set.
+# Пароли здесь ПУСТЫЕ и такими должны остаться: в репозитории секретов нет.
+
+image:
+  repository: registry.example/payments
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Доступ к реестру образов GitLab. Если пусто — секрет не создаётся.
+imagePullSecret:
+  registry: ""
+  username: ""
+  password: ""
+
+# Сколько подов, когда автомасштабирование выключено
+replicaCount: 2
+
+# Автомасштабирование по CPU. Минимум 2 пода: падение одного не останавливает сервис.
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi
+
+# Несекретная конфигурация -> ConfigMap -> переменные окружения пода
+config:
+  dbUrl: "jdbc:postgresql://192.168.10.122:30432/payments"
+  dbPoolSize: "20"
+  rabbitHost: "192.168.10.122"
+  rabbitPort: "30672"
+  rabbitVhost: "/"
+  accountsUrl: "http://accounts:8080"
+  antifraudUrl: "http://antifraud:8080"
+  # OTLP/HTTP-приёмник Jaeger (не адрес UI)
+  otlpTracingEndpoint: "http://jaeger-collector:4318/v1/traces"
+  tracingSampling: "1.0"
+  transferDeadline: "30s"
+  antifraudFallbackLimit: "1000000"
+  antifraudReadTimeout: "300ms"
+  accountsReadTimeout: "2s"
+  workerThreads: "16"
+
+# Секреты -> Kubernetes Secret. Заполняются только из CI.
+secrets:
+  dbUser: ""
+  dbPassword: ""
+  rabbitUser: ""
+  rabbitPassword: ""
+
+service:
+  port: 8080
+
+# Мониторинг: аннотации для Prometheus, который собирает метрики по аннотациям подов.
+# Если в кластере стоит Prometheus Operator, включи serviceMonitor.
+metrics:
+  podAnnotations: true
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+
+# Сколько подов можно потерять при плановых работах кластера
+podDisruptionBudget:
+  minAvailable: 1

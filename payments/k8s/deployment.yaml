@@ -20,15 +20,23 @@ spec:
       labels:
         app: payments
     spec:
+      imagePullSecrets:
+        - name: payments-secret
       containers:
         - name: payments
-          image: docker.io/library/payments:v1
-          imagePullPolicy: Never
+          image: docker.io/er1ta1n/payments:1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 80
           envFrom:
             - configMapRef:
                 name: payments-config
+          env:
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payments-db-secret
+                  key: DB_PASSWORD
           resources:
             requests:
               cpu: "100m"
@@ -36,17 +44,3 @@ spec:
             limits:
               cpu: "500m"
               memory: "256Mi"
-          # livenessProbe:
-          #   httpGet:
-          #     path: /health
-          #     port: 80
-          #   initialDelaySeconds: 10
-          #   periodSeconds: 15
-          # readinessProbe:
-          #   httpGet:
-          #     path: /health
-          #     port: 80
-          #   initialDelaySeconds: 5
-          #   periodSeconds: 10
-      # imagePullSecrets:
-      #   - name: regcred   

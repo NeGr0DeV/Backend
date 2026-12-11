@@ -1,0 +1,108 @@
+# CI/CD сервиса payments: build -> test -> deploy.
+#
+# Секреты (kubeconfig, пароли БД и RabbitMQ) лежат в Settings -> CI/CD -> Variables
+# проекта в GitLab с флагами Masked (не печатаются в логе) и, при желании, Protected.
+# В репозитории их нет. Нужные переменные:
+#   KUBE_CONFIG       — тип File, kubeconfig сервисного аккаунта команды
+#   KUBE_NAMESPACE    — namespace команды в кластере
+#   DB_URL, DB_USER, DB_PASSWORD
+#   RABBIT_HOST, RABBIT_USER, RABBIT_PASSWORD
+#   ACCOUNTS_URL, ANTIFRAUD_URL, OTLP_TRACING_ENDPOINT
+# Реестр образов — встроенный в GitLab (CI_REGISTRY_*), его переменные GitLab задаёт сам.
+
+stages:
+  - build
+  - test
+  - deploy
+
+variables:
+  # Локальный репозиторий Maven внутри проекта, чтобы его можно было кешировать
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+  MAVEN_CLI_OPTS: "-B --no-transfer-progress"
+  IMAGE: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+
+# Кеш зависимостей Maven между запусками: не качаем интернет каждый раз
+.maven:
+  image: maven:3.9-eclipse-temurin-21
+  cache:
+    key: maven-$CI_COMMIT_REF_SLUG
+    fallback_keys:
+      - maven-$CI_DEFAULT_BRANCH
+    paths:
+      - .m2/repository
+
+build:
+  extends: .maven
+  stage: build
+  script:
+    - mvn $MAVEN_CLI_OPTS package -DskipTests
+  artifacts:
+    paths:
+      - target/payments.jar
+    expire_in: 1 week
+
+unit-tests:
+  extends: .maven
+  stage: test
+  needs: []
+  script:
+    # verify = тесты + отчёт JaCoCo + проверка порога покрытия 80% (сборка упадёт, если ниже)
+    - mvn $MAVEN_CLI_OPTS verify
+    # Печатаем итоговое покрытие строк — GitLab вытащит число регуляркой из coverage:
+    # В jacoco.csv 8-я колонка — LINE_MISSED, 9-я — LINE_COVERED.
+    - awk -F',' 'NR>1 {m+=$8; c+=$9} END {printf "Total line coverage: %.2f%%\n", 100*c/(m+c)}' target/site/jacoco/jacoco.csv
+  coverage: '/Total line coverage: \d+\.\d+%/'
+  artifacts:
+    when: always
+    reports:
+      junit: target/surefire-reports/TEST-*.xml
+    paths:
+      - target/site/jacoco/
+    expire_in: 1 week
+
+# Сборка образа. Kaniko собирает образ без Docker-демона (в кластере его обычно нет).
+docker-image:
+  stage: test
+  needs: [build]
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"auth\":\"$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile "$CI_PROJECT_DIR/Dockerfile" --destination "$IMAGE"
+
+# Выкладка. Запускается вручную кнопкой из любой ветки: так любую ветку можно залить на прод.
+deploy:
+  stage: deploy
+  needs: [unit-tests, docker-image]
+  image:
+    name: alpine/helm:3.15.4
+    entrypoint: [""]
+  environment:
+    name: production
+  when: manual
+  script:
+    - export KUBECONFIG="$KUBE_CONFIG"
+    # CI_DEPLOY_USER/CI_DEPLOY_PASSWORD GitLab подставляет сам, если в проекте создан
+    # deploy token с именем gitlab-deploy-token и правом read_registry: им кластер скачивает образ.
+    # --atomic: если новые поды не стали ready за --timeout, helm сам откатит выкладку.
+    # Значения секретов передаются через --set из маскированных переменных и в лог не попадают.
+    - >
+      helm upgrade --install payments deploy/helm/payments
+      --namespace "$KUBE_NAMESPACE"
+      --atomic --timeout 5m
+      --set image.repository="$CI_REGISTRY_IMAGE"
+      --set image.tag="$CI_COMMIT_SHORT_SHA"
+      --set imagePullSecret.registry="$CI_REGISTRY"
+      --set imagePullSecret.username="$CI_DEPLOY_USER"
+      --set imagePullSecret.password="$CI_DEPLOY_PASSWORD"
+      --set config.dbUrl="$DB_URL"
+      --set config.rabbitHost="$RABBIT_HOST"
+      --set config.accountsUrl="$ACCOUNTS_URL"
+      --set config.antifraudUrl="$ANTIFRAUD_URL"
+      --set config.otlpTracingEndpoint="$OTLP_TRACING_ENDPOINT"
+      --set secrets.dbUser="$DB_USER"
+      --set secrets.dbPassword="$DB_PASSWORD"
+      --set secrets.rabbitUser="$RABBIT_USER"
+      --set secrets.rabbitPassword="$RABBIT_PASSWORD"

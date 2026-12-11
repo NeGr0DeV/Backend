@@ -1,0 +1,11 @@
+target/
+.m2/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+*.log
+# Секреты никогда не коммитим
+*.env
+secrets*.yaml
+AGENTS.md
