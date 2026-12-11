@@ -8,3 +8,4 @@ target/
 # Секреты никогда не коммитим
 *.env
 secrets*.yaml
+AGENTS.md
